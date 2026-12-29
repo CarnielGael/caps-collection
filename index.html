@@ -140,6 +140,32 @@
       align-items: center;
       gap: .5rem;
     }
+    /* Photo search reuses the gallery and replaces the usual filters. */
+    #lens, .photo-mode .stats, .photo-mode .filters { display: none; }
+    .photo-mode #lens { display: block; margin-bottom: 1.2rem; }
+    #lensBtn[aria-expanded="true"], .has-match .card:first-child { border-color: var(--accent); }
+    .photo-mode .card-name { white-space: normal; overflow-wrap: anywhere; }
+    .lens-panel { display: flex; align-items: center; gap: 1.4rem; position: relative; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.2rem; }
+    #lensStatus:empty { display: none; }
+    .lens-panel h2 { font: 1.6rem 'Bebas Neue', sans-serif; letter-spacing: .04em; padding-right: 2rem; }
+    .lens-panel p, #lensStatus { font-size: .9rem; line-height: 1.5; margin-top: .5rem; }
+    #lensClose { position: absolute; top: .8rem; right: .8rem; }
+    .lens-actions { display: flex; gap: .6rem; margin-top: 1rem; flex-wrap: wrap; }
+    .lens-actions button { background: var(--surface2); color: var(--text); }
+    #pickPhoto { background: var(--accent); color: #141414; font-weight: 500; }
+    #crop { width: min(230px, 100%); text-align: center; flex-shrink: 0; }
+    #preview { max-width: 100%; max-height: 220px; border-radius: 6px; touch-action: none; cursor: crosshair; }
+    #diameter { width: 100%; accent-color: var(--accent); vertical-align: middle; }
+    @media (hover: hover) and (pointer: fine) { #takePhoto { display: none; } }
+    @media (min-width: 960px) { .photo-mode .gallery { grid-template-columns: repeat(5, 1fr); } }
+    @media (max-width: 600px) {
+      .lens-panel { flex-direction: column-reverse; gap: .8rem; align-items: stretch; padding: 1rem; }
+      #crop { margin: auto; }
+      #preview { max-height: 180px; }
+      .lens-actions button { padding: 0 .65rem; }
+      .photo-mode .gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .logo { font-size: clamp(1.2rem, 6vw, 1.6rem); }
+    }
     .stats-dialog {
       width: min(960px, calc(100vw - 2rem));
       max-height: 92dvh;
@@ -191,6 +217,11 @@
       .stats-dialog-header h2 { font-size: 1.1rem; }
       .chart-container { min-height: 520px; }
     }
+    @media (max-width: 360px) {
+      .lens-actions { gap: .35rem; }
+      .lens-actions button { padding: 0 .4rem; font-size: .78rem; }
+      .photo-mode .card-body { padding: .6rem; }
+    }
     @media (max-width: 480px) { .gallery { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); } .result-meta { display: none; } }
   </style>
 </head>
@@ -198,6 +229,15 @@
   <header>
     <div class="logo">Caps<span>Collection</span></div>
     <div class="header-actions">
+      <button class="theme-btn" id="lensBtn" disabled title="Recherche par photo" aria-label="Recherche par photo" aria-expanded="false" aria-controls="lens">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke-width="2.7" stroke-linecap="round" aria-hidden="true">
+          <path stroke="#4285f4" d="M3 9V7a4 4 0 0 1 4-4h3"/>
+          <path stroke="#ea4335" d="M14 3h3a4 4 0 0 1 4 4v3"/>
+          <path stroke="#fbbc04" d="M3 14v3a4 4 0 0 0 4 4h3"/>
+          <circle fill="#4285f4" cx="12" cy="12" r="4.3"/>
+          <circle fill="#34a853" cx="19" cy="19" r="3"/>
+        </svg>
+      </button>
       <button class="theme-btn" id="statsBtn" title="Statistiques"  
               aria-label="Afficher les statistiques">📊</button>
       <button class="theme-btn" id="themeBtn" title="Changer de thème"
@@ -205,6 +245,27 @@
     </div>
   </header>
   <main>
+    <section id="lens" aria-label="Recherche par photo">
+      <div class="lens-panel">
+        <div id="crop" hidden>
+          <canvas id="preview" tabindex="0" aria-label="Déplacer le cercle avec les flèches"></canvas>
+          <input id="diameter" type="range" aria-label="Diamètre de la capsule" />
+        </div>
+        <div>
+          <button class="theme-btn" id="lensClose" aria-label="Fermer la recherche par photo">×</button>
+          <h2>Recherche par photo</h2>
+          <p id="lensHint">Photographiez une seule capsule de face, en évitant les reflets.</p>
+          <p>La photo reste sur votre appareil.</p>
+          <div class="lens-actions">
+            <button class="toggle-btn" id="pickPhoto">Choisir une photo</button>
+            <button class="toggle-btn" id="takePhoto">Appareil photo</button>
+            <input id="photoFile" type="file" accept="image/*" hidden />
+            <input id="camera" type="file" accept="image/*" capture="environment" hidden />
+          </div>
+        </div>
+      </div>
+      <p id="lensStatus" role="status"></p>
+    </section>
     <div class="stats" id="stats"></div>
     <div class="filters">
       <div class="search-wrap">
@@ -286,12 +347,17 @@
   </dialog>
   <script>
     let allCaps = [];
-    let typeColorMap = {};
-    let state = { query: '', type: '', sort: 'name-asc', dupsOnly: false, country: '' };
+    let types = [];
+    const typeColorMap = { 'Bière': '#d4a843', 'Soda': '#4eacd4', 'Autre': '#7ac96e' };
+    let state = { matches: null, query: '', type: '', sort: 'name-asc', dupsOnly: false, country: '' };
 
-    // Builds a img tag that tries .jpg, then .png, then falls back to missing_caps.(jpg|png)
+    function imageName(name) {
+      return name ? name.replace(/\.(jpg|png)$/i, '') : 'missing_caps';
+    }
+
+    // Try PNG first, then JPG, then the placeholder.
     function imgTag(name, alt, lazy) {
-      const cleanName = name ? name.replace(/\.(jpg|png)$/i, '') : 'missing_caps';
+      const cleanName = imageName(name);
       const loading = lazy ? ' loading="lazy"' : '';
 
       return `<img src="public/images/${cleanName}.png" alt="${alt || 'Image manquante'}"${loading} 
@@ -305,10 +371,6 @@
       const isMobile = window.matchMedia('(max-width: 600px)').matches;
       const countries = [...new Set(
         allCaps.map(cap => cap.country).filter(Boolean)
-      )];
-
-      const types = [...new Set(
-        allCaps.map(cap => cap.type).filter(Boolean)
       )];
 
       const totals = Object.fromEntries(
@@ -463,16 +525,15 @@
         allCaps = parseCSV(text);
       } catch (e) { allCaps = []; }
 
-      // Build type colour map from unique types in CSV
-      const typeColors = ['#d4a843', '#4eacd4', '#7ac96e', '#d4726a', '#a084d4', '#d4a384'];
+      // Keep the category order and colours independent of the CSV row order.
       const uniqueTypes = [...new Set(allCaps.map(c => c.type))];
-      uniqueTypes.forEach((type, i) => {
-        typeColorMap[type] = typeColors[i % typeColors.length];
-      });
+      const preferred = Object.keys(typeColorMap);
+      types = preferred.filter(t => uniqueTypes.includes(t))
+                       .concat(uniqueTypes.filter(t => !preferred.includes(t)));
 
       // Populate dropdown
       const select = document.getElementById('typeFilter');
-      uniqueTypes.forEach(type => {
+      types.forEach(type => {
         const opt = document.createElement('option');
         opt.value = type;
         opt.textContent = type;
@@ -494,6 +555,7 @@
         countrySelect.appendChild(opt);
       });
 
+      document.getElementById('lensBtn').disabled = !allCaps.length;
       renderStats();
       renderGallery();
       // Open the card if in URL
@@ -522,12 +584,10 @@
     function renderStats() {
       const total = allCaps.length;
       const physical = allCaps.reduce((s, c) => s + (c.quantity || 1), 0);
-      const byType = {};
-      // allCaps.forEach(c => { byType[c.type] = (byType[c.type] || 0) + (c.quantity || 1); }); // number of caps by type
-      allCaps.forEach(c => { byType[c.type] = (byType[c.type] || 0) + (1); }); // number of unique caps by type
-      const typeColors = ['#d4a843', '#4eacd4', '#7ac96e', '#d4726a', '#a084d4', '#d4a384'];
+      const byType = Object.fromEntries(types.map(type => [type, 0]));
+      allCaps.forEach(cap => byType[cap.type]++);
 
-    document.getElementById('stats').innerHTML = `
+      document.getElementById('stats').innerHTML = `
       <div class="stat-card"><div class="stat-label">Capsules uniques</div><div class="stat-value">${total}</div></div>
       <div class="stat-card"><div class="stat-label">Total de capsules</div><div class="stat-value">${physical}</div></div>
       ${Object.entries(byType).map(([type, count]) => `
@@ -538,6 +598,7 @@
     }
 
     function applyFilters() {
+      if (state.matches) return state.matches;
       let caps = [...allCaps];
       if (state.query)    caps = caps.filter(c => c.name.toLowerCase().includes(state.query.toLowerCase()));
       if (state.type)     caps = caps.filter(c => c.type === state.type);
@@ -681,8 +742,8 @@
     // Keyboard navigation
     document.addEventListener('keydown', e => {
       const isOpen = document.getElementById('modalBackdrop').classList.contains('open');
-      if (e.key === 'Escape') { closeModal(); return; }
       if (!isOpen) return;
+      if (e.key === 'Escape') { closeModal(); return; }
       if (e.key === 'ArrowRight' || e.key === 'ArrowDown') { e.preventDefault(); navigateModal(1); }
       if (e.key === 'ArrowLeft'  || e.key === 'ArrowUp')   { e.preventDefault(); navigateModal(-1); }
     });
@@ -818,5 +879,6 @@
     document.getElementById('footerYear').textContent = new Date().getFullYear();
     loadData();
   </script>
+  <script type="module" src="src/lens.js"></script>
 </body>
 </html>
